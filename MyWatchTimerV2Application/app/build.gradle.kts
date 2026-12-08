@@ -1,8 +1,18 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+// Drive credentials live in secrets.properties (git-ignored).
+val secrets = Properties().apply {
+    val file = rootProject.file("secrets.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+
+fun secret(key: String): String = secrets.getProperty(key, "")
 
 android {
     namespace = "com.example.mywatchtimerv2application"
@@ -15,6 +25,10 @@ android {
         versionCode = 1
         versionName = "1.0"
 
+        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${secret("GOOGLE_CLIENT_ID")}\"")
+        buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"${secret("GOOGLE_CLIENT_SECRET")}\"")
+        buildConfigField("String", "GOOGLE_REFRESH_TOKEN", "\"${secret("GOOGLE_REFRESH_TOKEN")}\"")
+        buildConfigField("String", "GOOGLE_DRIVE_FOLDER_ID", "\"${secret("GOOGLE_DRIVE_FOLDER_ID")}\"")
     }
 
     buildTypes {
@@ -35,6 +49,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

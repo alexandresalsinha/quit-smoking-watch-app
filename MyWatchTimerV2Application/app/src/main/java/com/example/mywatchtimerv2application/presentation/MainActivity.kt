@@ -421,6 +421,7 @@ class MainActivity : Activity() {
         all.put(entry)
         saveLocalEntries(all)
         renderLocalData()
+        backupToDrive(silent = true)
     }
 
     private fun showDeleteConfirmationDialog(entryId: String) {
@@ -445,7 +446,29 @@ class MainActivity : Activity() {
         }
         saveLocalEntries(remaining)
         renderLocalData()
+        backupToDrive(silent = true)
         Toast.makeText(this, "Entry deleted", Toast.LENGTH_SHORT).show()
+    }
+
+    // --- Google Drive backup ---
+    // Uploads all locally stored entries (plus an export timestamp) to the
+    // Drive folder as a single rolling JSON file. Silent mode is used for
+    // automatic backups; manual backups show toasts.
+    private fun backupToDrive(silent: Boolean) {
+        val payload = JSONObject().apply {
+            put("exportedAt", OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
+            put("entries", loadLocalEntries())
+        }
+        if (!silent) Toast.makeText(this, "Backing up…", Toast.LENGTH_SHORT).show()
+        DriveBackup.upload(payload.toString()) { error ->
+            runOnUiThread {
+                if (error == null) {
+                    if (!silent) Toast.makeText(this, "Backup uploaded", Toast.LENGTH_SHORT).show()
+                } else if (!silent) {
+                    Toast.makeText(this, "Backup failed: $error", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -516,6 +539,12 @@ class MainActivity : Activity() {
             if (isBound && timerService != null) {
                 showEditTimerDialog()
             }
+            true
+        }
+
+        // Long-press the total cost to trigger a manual Drive backup.
+        tvTotalCost.setOnLongClickListener {
+            backupToDrive(silent = false)
             true
         }
     }
