@@ -46,6 +46,28 @@ object DriveBackup {
         }.start()
     }
 
+    /**
+     * Deletes the rolling backup file from Drive on a background thread.
+     * No-op success if the file doesn't exist. [onResult] is invoked on the
+     * background thread with null on success or an error message on failure.
+     */
+    fun delete(onResult: (String?) -> Unit) {
+        Thread {
+            val error = try {
+                val token = fetchAccessToken()
+                val existingId = findExistingBackup(token)
+                if (existingId != null) {
+                    request("DELETE", "$FILES_URL/$existingId", token, null, null)
+                }
+                null
+            } catch (e: Exception) {
+                Log.e(TAG, "Delete failed", e)
+                e.message ?: "Delete failed"
+            }
+            onResult(error)
+        }.start()
+    }
+
     private fun fetchAccessToken(): String {
         val body = "client_id=" + URLEncoder.encode(BuildConfig.GOOGLE_CLIENT_ID, "UTF-8") +
             "&client_secret=" + URLEncoder.encode(BuildConfig.GOOGLE_CLIENT_SECRET, "UTF-8") +

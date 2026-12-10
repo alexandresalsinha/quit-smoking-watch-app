@@ -23,6 +23,7 @@ import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.View
+import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -249,11 +250,16 @@ class MainActivity : Activity() {
     // Hour of day (0-23) at which the daily counters reset.
     private val RESET_HOUR = 9
 
-    // Price per item, in euros.
-    private val CIGARETTE_PRICE = 0.26
-    private val CBD_PRICE = 1.59
-    private val WEED_PRICE = 1.59
-    private val POLEN_PRICE = 1.08
+    // Default price per item, in euros. Editable via long-press on each button; stored in prefs.
+    private val DEFAULT_CIGARETTE_PRICE = 0.26
+    private val DEFAULT_CBD_PRICE = 1.59
+    private val DEFAULT_WEED_PRICE = 1.59
+    private val DEFAULT_POLEN_PRICE = 1.08
+
+    private var cigarettePrice = DEFAULT_CIGARETTE_PRICE
+    private var cbdPrice = DEFAULT_CBD_PRICE
+    private var weedPrice = DEFAULT_WEED_PRICE
+    private var polenPrice = DEFAULT_POLEN_PRICE
 
     // UI
     private lateinit var timerText: TextView
@@ -263,6 +269,7 @@ class MainActivity : Activity() {
     private lateinit var btnWeed: ImageButton
     private lateinit var btnPolen: ImageButton
     private lateinit var btnReset: ImageButton
+    private lateinit var btnClearAll: Button
     private lateinit var tvTotalCost: TextView
     private lateinit var tvCigCount: TextView
     private lateinit var tvCbdCount: TextView
@@ -485,6 +492,7 @@ class MainActivity : Activity() {
         btnWeed = findViewById(R.id.btnWeed)
         btnPolen = findViewById(R.id.btnPolen)
         btnReset = findViewById(R.id.btnReset)
+        btnClearAll = findViewById(R.id.btnClearAll)
         tvTotalCost = findViewById(R.id.tvTotalCost)
         tvCigCount = findViewById(R.id.tvCigCount)
         tvCbdCount = findViewById(R.id.tvCbdCount)
@@ -498,6 +506,8 @@ class MainActivity : Activity() {
         tvCbdTitle = findViewById(R.id.tvCbdTitle)
         tvWeedTitle = findViewById(R.id.tvWeedTitle)
         tvPolenTitle = findViewById(R.id.tvPolenTitle)
+
+        loadPrices()
 
         // --- Load entries from local storage for instant view ---
         renderLocalData()
@@ -535,6 +545,31 @@ class MainActivity : Activity() {
             showResetConfirmationDialog()
         }
 
+        btnClearAll.setOnClickListener {
+            showClearAllConfirmationDialog()
+        }
+
+        // Long-press a product button to edit its price.
+        btnCigarette.setOnLongClickListener {
+            showEditPriceDialog("Cigarette", "cigarette", cigarettePrice) { cigarettePrice = it }
+            true
+        }
+
+        btnCbd.setOnLongClickListener {
+            showEditPriceDialog("CBD", "cbd", cbdPrice) { cbdPrice = it }
+            true
+        }
+
+        btnWeed.setOnLongClickListener {
+            showEditPriceDialog("Weed", "weed", weedPrice) { weedPrice = it }
+            true
+        }
+
+        btnPolen.setOnLongClickListener {
+            showEditPriceDialog("Polen", "polen", polenPrice) { polenPrice = it }
+            true
+        }
+
         timerText.setOnLongClickListener {
             if (isBound && timerService != null) {
                 showEditTimerDialog()
@@ -568,10 +603,10 @@ class MainActivity : Activity() {
         tvWeedCount.text = "Weed: " + weedEntries.size.toString()
         tvPolenCount.text = "Polen: " + polenEntries.size.toString()
 
-        val totalCost = cigEntries.size * CIGARETTE_PRICE +
-            cbdEntries.size * CBD_PRICE +
-            weedEntries.size * WEED_PRICE +
-            polenEntries.size * POLEN_PRICE
+        val totalCost = cigEntries.size * cigarettePrice +
+            cbdEntries.size * cbdPrice +
+            weedEntries.size * weedPrice +
+            polenEntries.size * polenPrice
         tvTotalCost.text = "Total: " + String.format("%.2f€", totalCost).replace('.', ',')
     }
 
@@ -735,6 +770,47 @@ class MainActivity : Activity() {
         builder.show()
     }
 
+    private fun showEditPriceDialog(label: String, prefKey: String, currentPrice: Double, onPriceSet: (Double) -> Unit) {
+        val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        builder.setTitle("$label Price (€)")
+
+        val input = EditText(builder.context).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(String.format(Locale.US, "%.2f", currentPrice))
+            setSelection(text.length)
+            setTextColor(ContextCompat.getColor(context, android.R.color.white))
+            setHintTextColor(ContextCompat.getColor(context, android.R.color.darker_gray))
+        }
+        builder.setView(input)
+
+        builder.setPositiveButton("Set") { _, _ ->
+            val price = input.text.toString().replace(',', '.').toDoubleOrNull()
+            if (price == null || price < 0) {
+                Toast.makeText(this, "Invalid price.", Toast.LENGTH_SHORT).show()
+            } else {
+                savePrice(prefKey, price)
+                onPriceSet(price)
+                updateCounterUI()
+            }
+        }
+        builder.setNegativeButton("Cancel") { dialog, _ -> dialog.cancel() }
+        builder.show()
+    }
+
+    // --- Price persistence ---
+    private fun loadPrices() {
+        val prefs = getSharedPreferences("PricePrefs", Context.MODE_PRIVATE)
+        cigarettePrice = prefs.getString("cigarette", null)?.toDoubleOrNull() ?: DEFAULT_CIGARETTE_PRICE
+        cbdPrice = prefs.getString("cbd", null)?.toDoubleOrNull() ?: DEFAULT_CBD_PRICE
+        weedPrice = prefs.getString("weed", null)?.toDoubleOrNull() ?: DEFAULT_WEED_PRICE
+        polenPrice = prefs.getString("polen", null)?.toDoubleOrNull() ?: DEFAULT_POLEN_PRICE
+    }
+
+    private fun savePrice(key: String, price: Double) {
+        val prefs = getSharedPreferences("PricePrefs", Context.MODE_PRIVATE)
+        prefs.edit().putString(key, price.toString()).apply()
+    }
+
     private fun showResetConfirmationDialog() {
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Reset Counters")
@@ -753,6 +829,33 @@ class MainActivity : Activity() {
         polenEntries.clear()
         updateCounterUI()
         updateEntriesUI()
+    }
+
+    // --- Clear everything: local database + Google Drive backup ---
+    private fun showClearAllConfirmationDialog() {
+        val entryCount = loadLocalEntries().length()
+        val label = if (entryCount == 1) "entry" else "entries"
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Clear All Data")
+            .setMessage("This will permanently delete $entryCount $label from this watch and from the Google Drive backup. Are you sure?")
+            .setPositiveButton("Delete") { _, _ -> performClearAll() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun performClearAll() {
+        saveLocalEntries(JSONArray())
+        renderLocalData()
+        Toast.makeText(this, "Local data cleared", Toast.LENGTH_SHORT).show()
+        DriveBackup.delete { error ->
+            runOnUiThread {
+                if (error == null) {
+                    Toast.makeText(this, "Drive backup deleted", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Drive delete failed: $error", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     private fun updateEndTimeDisplay() {
