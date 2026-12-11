@@ -335,8 +335,10 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // Re-render in case the 9:00am reset boundary was crossed while backgrounded.
+        // Re-render in case the 9:00am reset boundary was crossed while backgrounded,
+        // then pull in anything the phone app logged while we were away.
         renderLocalData()
+        syncWithDrive(silent = true)
     }
 
     private fun processResponse(response: String) {
@@ -428,7 +430,7 @@ class MainActivity : Activity() {
         all.put(entry)
         saveLocalEntries(all)
         renderLocalData()
-        backupToDrive(silent = true)
+        syncWithDrive(silent = true)
     }
 
     private fun showDeleteConfirmationDialog(entryId: String) {
@@ -452,27 +454,35 @@ class MainActivity : Activity() {
             }
         }
         saveLocalEntries(remaining)
+        // Tombstone the id so the merge sync propagates the deletion instead
+        // of resurrecting the entry from Drive.
+        addDeletedId(entryId)
         renderLocalData()
-        backupToDrive(silent = true)
+        syncWithDrive(silent = true)
         Toast.makeText(this, "Entry deleted", Toast.LENGTH_SHORT).show()
     }
 
-    // --- Google Drive backup ---
-    // Uploads all locally stored entries (plus an export timestamp) to the
-    // Drive folder as a single rolling JSON file. Silent mode is used for
-    // automatic backups; manual backups show toasts.
-    private fun backupToDrive(silent: Boolean) {
-        val payload = JSONObject().apply {
-            put("exportedAt", OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
-            put("entries", loadLocalEntries())
-        }
-        if (!silent) Toast.makeText(this, "Backing up…", Toast.LENGTH_SHORT).show()
-        DriveBackup.upload(payload.toString()) { error ->
+    // --- Google Drive sync ---
+    // Merge-syncs the local log with the shared Drive JSON file: the union of
+    // both entry sets (by id) minus tombstoned ids becomes the new truth on
+    // both sides. Silent mode is used for automatic syncs; manual syncs show
+    // toasts.
+    private fun syncWithDrive(silent: Boolean) {
+        if (!silent) Toast.makeText(this, "Syncing…", Toast.LENGTH_SHORT).show()
+        DriveBackup.sync(loadLocalEntries(), loadLocalDeletedIds()) { entries, deletedIds, error ->
             runOnUiThread {
-                if (error == null) {
-                    if (!silent) Toast.makeText(this, "Backup uploaded", Toast.LENGTH_SHORT).show()
+                if (entries != null && deletedIds != null) {
+                    // Re-merge with the current local state: an entry logged or
+                    // deleted while the sync was in flight must survive the
+                    // save-back.
+                    val mergedDeleted = DriveBackup.unionIds(loadLocalDeletedIds(), deletedIds)
+                    val merged = DriveBackup.mergeEntries(loadLocalEntries(), entries, mergedDeleted)
+                    saveLocalEntries(merged)
+                    saveLocalDeletedIds(mergedDeleted)
+                    renderLocalData()
+                    if (!silent) Toast.makeText(this, "Sync complete", Toast.LENGTH_SHORT).show()
                 } else if (!silent) {
-                    Toast.makeText(this, "Backup failed: $error", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Sync failed: $error", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -577,9 +587,9 @@ class MainActivity : Activity() {
             true
         }
 
-        // Long-press the total cost to trigger a manual Drive backup.
+        // Long-press the total cost to trigger a manual Drive sync.
         tvTotalCost.setOnLongClickListener {
-            backupToDrive(silent = false)
+            syncWithDrive(silent = false)
             true
         }
     }
@@ -814,14 +824,22 @@ class MainActivity : Activity() {
     private fun showResetConfirmationDialog() {
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Reset Counters")
-            .setMessage("This will permanently delete all locally stored entries. Are you sure?")
+            .setMessage("This will permanently delete all entries (synced to all devices). Are you sure?")
             .setPositiveButton("Reset") { _, _ -> performReset() }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun performReset() {
-        // Clear all locally stored entries
+        // Tombstone every stored entry so the merge sync propagates the reset
+        // to the phone instead of resurrecting the entries from Drive.
+        val all = loadLocalEntries()
+        val ids = JSONArray()
+        for (i in 0 until all.length()) {
+            val id = all.getJSONObject(i).optString("id")
+            if (id.isNotEmpty()) ids.put(id)
+        }
+        saveLocalDeletedIds(DriveBackup.unionIds(loadLocalDeletedIds(), ids))
         saveLocalEntries(JSONArray())
         cigEntries.clear()
         cbdEntries.clear()
@@ -829,6 +847,7 @@ class MainActivity : Activity() {
         polenEntries.clear()
         updateCounterUI()
         updateEntriesUI()
+        syncWithDrive(silent = true)
     }
 
     // --- Clear everything: local database + Google Drive backup ---
@@ -844,7 +863,10 @@ class MainActivity : Activity() {
     }
 
     private fun performClearAll() {
+        // Full factory reset: wipe local entries AND tombstones, then delete
+        // the Drive file itself so all devices start from a clean slate.
         saveLocalEntries(JSONArray())
+        saveLocalDeletedIds(JSONArray())
         renderLocalData()
         Toast.makeText(this, "Local data cleared", Toast.LENGTH_SHORT).show()
         DriveBackup.delete { error ->
@@ -905,6 +927,31 @@ class MainActivity : Activity() {
     private fun saveLocalEntries(entries: JSONArray) {
         val prefs = getSharedPreferences("SmokeLocal", Context.MODE_PRIVATE)
         prefs.edit().putString("entries", entries.toString()).apply()
+    }
+
+    // --- Tombstones: ids of deleted entries, so deletions survive the merge sync ---
+    private fun loadLocalDeletedIds(): JSONArray {
+        val prefs = getSharedPreferences("SmokeLocal", Context.MODE_PRIVATE)
+        val raw = prefs.getString("deletedIds", null) ?: return JSONArray()
+        return try {
+            JSONArray(raw)
+        } catch (e: Exception) {
+            JSONArray()
+        }
+    }
+
+    private fun saveLocalDeletedIds(ids: JSONArray) {
+        val prefs = getSharedPreferences("SmokeLocal", Context.MODE_PRIVATE)
+        prefs.edit().putString("deletedIds", ids.toString()).apply()
+    }
+
+    private fun addDeletedId(id: String) {
+        val ids = loadLocalDeletedIds()
+        for (i in 0 until ids.length()) {
+            if (ids.optString(i) == id) return
+        }
+        ids.put(id)
+        saveLocalDeletedIds(ids)
     }
 
 
