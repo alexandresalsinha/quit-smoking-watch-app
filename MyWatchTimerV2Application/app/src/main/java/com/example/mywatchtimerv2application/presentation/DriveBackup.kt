@@ -17,7 +17,9 @@ import java.time.format.DateTimeFormatter
  * ("smoke-log-backup.json") in a fixed Google Drive folder, shared with the
  * phone app. File shape:
  * {"exportedAt": <ISO timestamp>, "entries": [{id, type, createdAt}],
- *  "deletedIds": [id], "timer": {"endsAt": <epoch ms>, "updatedAt": <epoch ms>}}.
+ *  "deletedIds": [id], "timer": {"endsAt": <epoch ms>, "updatedAt": <epoch ms>},
+ *  "prices": {"cigarette": <€>, "cbd": <€>, "weed": <€>, "polen": <€>,
+ *             "updatedAt": <epoch ms>}}.
  *
  * Sync is a union merge keyed by entry id, with tombstones ("deletedIds") so
  * deletions propagate instead of being resurrected by the next merge. Because
@@ -39,18 +41,20 @@ object DriveBackup {
     /**
      * Runs the full merge sync on a background thread: downloads the Drive
      * file, unions its entries with [localEntries] by id, unions tombstones
-     * with [localDeletedIds], merges the shared timer with [localTimer]
-     * (last writer wins, by updatedAt), uploads the merged result (skipped
-     * when Drive already matches it), and invokes [onResult] on that
-     * background thread with (mergedEntries, mergedDeletedIds, mergedTimer,
-     * null) on success or (null, null, null, errorMessage) on failure —
-     * callers must hop to the UI thread themselves.
+     * with [localDeletedIds], merges the shared timer with [localTimer] and
+     * the shared prices with [localPrices] (last writer wins, by updatedAt),
+     * uploads the merged result (skipped when Drive already matches it), and
+     * invokes [onResult] on that background thread with (mergedEntries,
+     * mergedDeletedIds, mergedTimer, mergedPrices, null) on success or
+     * (null, null, null, null, errorMessage) on failure — callers must hop
+     * to the UI thread themselves.
      */
     fun sync(
         localEntries: JSONArray,
         localDeletedIds: JSONArray,
         localTimer: JSONObject?,
-        onResult: (JSONArray?, JSONArray?, JSONObject?, String?) -> Unit
+        localPrices: JSONObject?,
+        onResult: (JSONArray?, JSONArray?, JSONObject?, JSONObject?, String?) -> Unit
     ) {
         Thread {
             try {
@@ -60,21 +64,25 @@ object DriveBackup {
                 val remoteEntries = remote.optJSONArray("entries") ?: JSONArray()
                 val remoteDeleted = remote.optJSONArray("deletedIds") ?: JSONArray()
                 val remoteTimer = remote.optJSONObject("timer")
+                val remotePrices = remote.optJSONObject("prices")
 
                 val deletedIds = unionIds(remoteDeleted, localDeletedIds)
                 val entries = mergeEntries(remoteEntries, localEntries, deletedIds)
                 val timer = mergeTimer(remoteTimer, localTimer)
+                val prices = mergePrices(remotePrices, localPrices)
 
                 val unchanged = fileId != null &&
                     entries.toString() == remoteEntries.toString() &&
                     deletedIds.toString() == remoteDeleted.toString() &&
-                    (timer?.toString() ?: "") == (remoteTimer?.toString() ?: "")
+                    (timer?.toString() ?: "") == (remoteTimer?.toString() ?: "") &&
+                    (prices?.toString() ?: "") == (remotePrices?.toString() ?: "")
                 if (!unchanged) {
                     val payload = JSONObject().apply {
                         put("exportedAt", OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
                         put("entries", entries)
                         put("deletedIds", deletedIds)
                         if (timer != null) put("timer", timer)
+                        if (prices != null) put("prices", prices)
                     }
                     if (fileId == null) {
                         createBackup(token, payload.toString())
@@ -82,10 +90,10 @@ object DriveBackup {
                         updateBackup(token, fileId, payload.toString())
                     }
                 }
-                onResult(entries, deletedIds, timer, null)
+                onResult(entries, deletedIds, timer, prices, null)
             } catch (e: Exception) {
                 Log.e(TAG, "Sync failed", e)
-                onResult(null, null, null, e.message ?: "Sync failed")
+                onResult(null, null, null, null, e.message ?: "Sync failed")
             }
         }.start()
     }
@@ -100,6 +108,12 @@ object DriveBackup {
         if (b == null) return a
         return if (a.optLong("updatedAt") >= b.optLong("updatedAt")) a else b
     }
+
+    /**
+     * Last-writer-wins merge of the shared prices, by updatedAt — same
+     * semantics as [mergeTimer] (pass the remote prices first).
+     */
+    fun mergePrices(a: JSONObject?, b: JSONObject?): JSONObject? = mergeTimer(a, b)
 
     /**
      * Deletes the rolling backup file from Drive on a background thread.

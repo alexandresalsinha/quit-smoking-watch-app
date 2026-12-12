@@ -469,7 +469,7 @@ class MainActivity : Activity() {
     // toasts.
     private fun syncWithDrive(silent: Boolean) {
         if (!silent) Toast.makeText(this, "Syncing…", Toast.LENGTH_SHORT).show()
-        DriveBackup.sync(loadLocalEntries(), loadLocalDeletedIds(), loadLocalTimer()) { entries, deletedIds, timer, error ->
+        DriveBackup.sync(loadLocalEntries(), loadLocalDeletedIds(), loadLocalTimer(), loadLocalPrices()) { entries, deletedIds, timer, prices, error ->
             runOnUiThread {
                 if (entries != null && deletedIds != null) {
                     // Re-merge with the current local state: an entry logged or
@@ -480,6 +480,7 @@ class MainActivity : Activity() {
                     saveLocalEntries(merged)
                     saveLocalDeletedIds(mergedDeleted)
                     applySyncedTimer(timer)
+                    applySyncedPrices(prices)
                     renderLocalData()
                     if (!silent) Toast.makeText(this, "Sync complete", Toast.LENGTH_SHORT).show()
                 } else if (!silent) {
@@ -806,6 +807,8 @@ class MainActivity : Activity() {
                 savePrice(prefKey, price)
                 onPriceSet(price)
                 updateCounterUI()
+                // Propagate the new price to the phone.
+                syncWithDrive(silent = true)
             }
         }
         builder.setNegativeButton("Cancel") { dialog, _ -> dialog.cancel() }
@@ -813,6 +816,9 @@ class MainActivity : Activity() {
     }
 
     // --- Price persistence ---
+    // Prices are shared across devices through the Drive sync as
+    // {"cigarette", "cbd", "weed", "polen", "updatedAt"}, merged
+    // last-writer-wins by updatedAt (same scheme as the timer).
     private fun loadPrices() {
         val prefs = getSharedPreferences("PricePrefs", Context.MODE_PRIVATE)
         cigarettePrice = prefs.getString("cigarette", null)?.toDoubleOrNull() ?: DEFAULT_CIGARETTE_PRICE
@@ -823,7 +829,48 @@ class MainActivity : Activity() {
 
     private fun savePrice(key: String, price: Double) {
         val prefs = getSharedPreferences("PricePrefs", Context.MODE_PRIVATE)
-        prefs.edit().putString(key, price.toString()).apply()
+        // Stamp the edit so the merge sync propagates it to the phone.
+        prefs.edit().putString(key, price.toString())
+            .putLong("updatedAt", System.currentTimeMillis())
+            .apply()
+    }
+
+    // The shared prices state for cross-device sync; null until prices have
+    // been edited on this watch, so a never-edited device adopts the other's.
+    private fun loadLocalPrices(): JSONObject? {
+        val prefs = getSharedPreferences("PricePrefs", Context.MODE_PRIVATE)
+        val updatedAt = prefs.getLong("updatedAt", 0L)
+        if (updatedAt == 0L) return null
+        return JSONObject().apply {
+            put("cigarette", cigarettePrice)
+            put("cbd", cbdPrice)
+            put("weed", weedPrice)
+            put("polen", polenPrice)
+            put("updatedAt", updatedAt)
+        }
+    }
+
+    // Applies prices merged from Drive when they're newer than what this
+    // watch last saved: persists them, updates the in-memory values, and
+    // refreshes the total cost.
+    private fun applySyncedPrices(prices: JSONObject?) {
+        prices ?: return
+        val prefs = getSharedPreferences("PricePrefs", Context.MODE_PRIVATE)
+        val updatedAt = prices.optLong("updatedAt")
+        if (updatedAt <= prefs.getLong("updatedAt", 0L)) return
+
+        cigarettePrice = prices.optDouble("cigarette", DEFAULT_CIGARETTE_PRICE)
+        cbdPrice = prices.optDouble("cbd", DEFAULT_CBD_PRICE)
+        weedPrice = prices.optDouble("weed", DEFAULT_WEED_PRICE)
+        polenPrice = prices.optDouble("polen", DEFAULT_POLEN_PRICE)
+        prefs.edit()
+            .putString("cigarette", cigarettePrice.toString())
+            .putString("cbd", cbdPrice.toString())
+            .putString("weed", weedPrice.toString())
+            .putString("polen", polenPrice.toString())
+            .putLong("updatedAt", updatedAt)
+            .apply()
+        updateCounterUI()
     }
 
     private fun showResetConfirmationDialog() {
