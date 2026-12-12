@@ -462,6 +462,71 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Entry deleted", Toast.LENGTH_SHORT).show()
     }
 
+    // --- Edit an entry's time (long-press on an entry) ---
+    private fun showEditTimeDialog(entryId: String, currentTime: String) {
+        val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        builder.setTitle("Edit Time (HH:MM)")
+
+        val input = EditText(builder.context).apply {
+            setText(currentTime)
+            setSelection(text.length)
+            setTextColor(ContextCompat.getColor(context, android.R.color.white))
+            setHintTextColor(ContextCompat.getColor(context, android.R.color.darker_gray))
+        }
+        builder.setView(input)
+
+        builder.setPositiveButton("Set") { _, _ ->
+            val parts = input.text.toString().trim().split(":")
+            val hour = parts.getOrNull(0)?.toIntOrNull()
+            val minute = parts.getOrNull(1)?.toIntOrNull()
+            if (hour == null || minute == null || hour !in 0..23 || minute !in 0..59) {
+                Toast.makeText(this, "Invalid time. Use HH:MM.", Toast.LENGTH_SHORT).show()
+            } else {
+                editSmokeEntryTime(entryId, hour, minute)
+            }
+        }
+        // Hands off to the usual delete-confirmation dialog.
+        builder.setNeutralButton("Delete") { _, _ ->
+            showDeleteConfirmationDialog(entryId)
+        }
+        builder.setNegativeButton("Cancel") { dialog, _ -> dialog.cancel() }
+        builder.show()
+    }
+
+    // Changes an entry's time-of-day (keeps its date and type). Because the
+    // merge sync unions entries by id, an in-place edit would be overwritten
+    // by the remote copy — so the edit tombstones the old id and inserts a
+    // replacement entry with a new id, which propagates like a delete + add.
+    private fun editSmokeEntryTime(entryId: String, hour: Int, minute: Int) {
+        val all = loadLocalEntries()
+        val remaining = JSONArray()
+        var replacement: JSONObject? = null
+        for (i in 0 until all.length()) {
+            val entry = all.getJSONObject(i)
+            if (entry.optString("id") == entryId && replacement == null) {
+                try {
+                    val createdAt = OffsetDateTime.parse(entry.getString("createdAt"))
+                    replacement = JSONObject().apply {
+                        put("id", UUID.randomUUID().toString())
+                        put("type", entry.getString("type"))
+                        put("createdAt", createdAt.withHour(hour).withMinute(minute)
+                            .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
+                    }
+                } catch (e: Exception) {
+                    remaining.put(entry) // malformed createdAt: leave untouched
+                }
+            } else {
+                remaining.put(entry)
+            }
+        }
+        if (replacement == null) return
+        remaining.put(replacement)
+        saveLocalEntries(remaining)
+        addDeletedId(entryId)
+        renderLocalData()
+        syncWithDrive(silent = true)
+    }
+
     // --- Google Drive sync ---
     // Merge-syncs the local log with the shared Drive JSON file: the union of
     // both entry sets (by id) minus tombstoned ids becomes the new truth on
@@ -645,6 +710,11 @@ class MainActivity : Activity() {
                     setOnClickListener {
                         showDeleteConfirmationDialog(entry.id)
                     }
+                    // Long-press to edit the entry's time (HH:MM).
+                    setOnLongClickListener {
+                        showEditTimeDialog(entry.id, entry.time)
+                        true
+                    }
                 }
                 llCigEntries.addView(textView)
             }
@@ -663,6 +733,11 @@ class MainActivity : Activity() {
                     setPadding(0, 8, 0, 8)
                     setOnClickListener {
                         showDeleteConfirmationDialog(entry.id)
+                    }
+                    // Long-press to edit the entry's time (HH:MM).
+                    setOnLongClickListener {
+                        showEditTimeDialog(entry.id, entry.time)
+                        true
                     }
                 }
                 llCbdEntries.addView(textView)
@@ -683,6 +758,11 @@ class MainActivity : Activity() {
                     setOnClickListener {
                         showDeleteConfirmationDialog(entry.id)
                     }
+                    // Long-press to edit the entry's time (HH:MM).
+                    setOnLongClickListener {
+                        showEditTimeDialog(entry.id, entry.time)
+                        true
+                    }
                 }
                 llWeedEntries.addView(textView)
             }
@@ -701,6 +781,11 @@ class MainActivity : Activity() {
                     setPadding(0, 8, 0, 8)
                     setOnClickListener {
                         showDeleteConfirmationDialog(entry.id)
+                    }
+                    // Long-press to edit the entry's time (HH:MM).
+                    setOnLongClickListener {
+                        showEditTimeDialog(entry.id, entry.time)
+                        true
                     }
                 }
                 llPolenEntries.addView(textView)
