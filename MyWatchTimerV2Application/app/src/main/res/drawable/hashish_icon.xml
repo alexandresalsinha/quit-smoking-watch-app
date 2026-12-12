@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+  <!-- Hash brick: 3D block of pressed resin -->
+  <path
+      android:pathData="M3,10 L8,5 L20,5 L20,14 L15,19 L3,19 Z M3,10 L15,10 M15,10 L20,5 M15,10 L15,19"
+      android:strokeColor="#021F02"
+      android:strokeWidth="1.6"
+      android:strokeLineJoin="round"
+      android:strokeLineCap="round"
+      android:fillColor="#00000000"/>
+  <!-- Crumbled pieces beside the brick -->
+  <path
+      android:pathData="M18.6,20.6m-1.1,0a1.1,1.1 0,1 1,2.2 0a1.1,1.1 0,1 1,-2.2 0"
+      android:fillColor="#021F02"/>
+  <path
+      android:pathData="M21.6,18.2m-0.9,0a0.9,0.9 0,1 1,1.8 0a0.9,0.9 0,1 1,-1.8 0"
+      android:fillColor="#021F02"/>
+</vector>

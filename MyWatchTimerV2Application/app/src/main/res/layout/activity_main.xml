@@ -91,7 +91,7 @@
                     android:backgroundTint="#9C27B0"
                     android:contentDescription="Polen Smoked"
                     android:scaleType="centerInside"
-                    android:src="@drawable/marijuana_icon"
+                    android:src="@drawable/hashish_icon"
                     android:tint="@android:color/white" />
 
                 <!-- Hidden Reset Button -->
