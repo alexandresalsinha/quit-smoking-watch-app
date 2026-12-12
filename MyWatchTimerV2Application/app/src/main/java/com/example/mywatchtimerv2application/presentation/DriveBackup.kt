@@ -16,7 +16,8 @@ import java.time.format.DateTimeFormatter
  * Merge-syncs the smoke log with a single rolling JSON file
  * ("smoke-log-backup.json") in a fixed Google Drive folder, shared with the
  * phone app. File shape:
- * {"exportedAt": <ISO timestamp>, "entries": [{id, type, createdAt}], "deletedIds": [id]}.
+ * {"exportedAt": <ISO timestamp>, "entries": [{id, type, createdAt}],
+ *  "deletedIds": [id], "timer": {"endsAt": <epoch ms>, "updatedAt": <epoch ms>}}.
  *
  * Sync is a union merge keyed by entry id, with tombstones ("deletedIds") so
  * deletions propagate instead of being resurrected by the next merge. Because
@@ -38,16 +39,18 @@ object DriveBackup {
     /**
      * Runs the full merge sync on a background thread: downloads the Drive
      * file, unions its entries with [localEntries] by id, unions tombstones
-     * with [localDeletedIds], uploads the merged result (skipped when Drive
-     * already matches it), and invokes [onResult] on that background thread
-     * with (mergedEntries, mergedDeletedIds, null) on success or
-     * (null, null, errorMessage) on failure — callers must hop to the UI
-     * thread themselves.
+     * with [localDeletedIds], merges the shared timer with [localTimer]
+     * (last writer wins, by updatedAt), uploads the merged result (skipped
+     * when Drive already matches it), and invokes [onResult] on that
+     * background thread with (mergedEntries, mergedDeletedIds, mergedTimer,
+     * null) on success or (null, null, null, errorMessage) on failure —
+     * callers must hop to the UI thread themselves.
      */
     fun sync(
         localEntries: JSONArray,
         localDeletedIds: JSONArray,
-        onResult: (JSONArray?, JSONArray?, String?) -> Unit
+        localTimer: JSONObject?,
+        onResult: (JSONArray?, JSONArray?, JSONObject?, String?) -> Unit
     ) {
         Thread {
             try {
@@ -56,18 +59,22 @@ object DriveBackup {
                 val remote = if (fileId == null) JSONObject() else downloadPayload(token, fileId)
                 val remoteEntries = remote.optJSONArray("entries") ?: JSONArray()
                 val remoteDeleted = remote.optJSONArray("deletedIds") ?: JSONArray()
+                val remoteTimer = remote.optJSONObject("timer")
 
                 val deletedIds = unionIds(remoteDeleted, localDeletedIds)
                 val entries = mergeEntries(remoteEntries, localEntries, deletedIds)
+                val timer = mergeTimer(remoteTimer, localTimer)
 
                 val unchanged = fileId != null &&
                     entries.toString() == remoteEntries.toString() &&
-                    deletedIds.toString() == remoteDeleted.toString()
+                    deletedIds.toString() == remoteDeleted.toString() &&
+                    (timer?.toString() ?: "") == (remoteTimer?.toString() ?: "")
                 if (!unchanged) {
                     val payload = JSONObject().apply {
                         put("exportedAt", OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
                         put("entries", entries)
                         put("deletedIds", deletedIds)
+                        if (timer != null) put("timer", timer)
                     }
                     if (fileId == null) {
                         createBackup(token, payload.toString())
@@ -75,12 +82,23 @@ object DriveBackup {
                         updateBackup(token, fileId, payload.toString())
                     }
                 }
-                onResult(entries, deletedIds, null)
+                onResult(entries, deletedIds, timer, null)
             } catch (e: Exception) {
                 Log.e(TAG, "Sync failed", e)
-                onResult(null, null, e.message ?: "Sync failed")
+                onResult(null, null, null, e.message ?: "Sync failed")
             }
         }.start()
+    }
+
+    /**
+     * Last-writer-wins merge of the shared timer state, by updatedAt.
+     * Ties keep [a] (pass the remote timer first so stable state causes
+     * no re-upload).
+     */
+    fun mergeTimer(a: JSONObject?, b: JSONObject?): JSONObject? {
+        if (a == null) return b
+        if (b == null) return a
+        return if (a.optLong("updatedAt") >= b.optLong("updatedAt")) a else b
     }
 
     /**

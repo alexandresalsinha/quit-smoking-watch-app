@@ -469,7 +469,7 @@ class MainActivity : Activity() {
     // toasts.
     private fun syncWithDrive(silent: Boolean) {
         if (!silent) Toast.makeText(this, "Syncing…", Toast.LENGTH_SHORT).show()
-        DriveBackup.sync(loadLocalEntries(), loadLocalDeletedIds()) { entries, deletedIds, error ->
+        DriveBackup.sync(loadLocalEntries(), loadLocalDeletedIds(), loadLocalTimer()) { entries, deletedIds, timer, error ->
             runOnUiThread {
                 if (entries != null && deletedIds != null) {
                     // Re-merge with the current local state: an entry logged or
@@ -479,6 +479,7 @@ class MainActivity : Activity() {
                     val merged = DriveBackup.mergeEntries(loadLocalEntries(), entries, mergedDeleted)
                     saveLocalEntries(merged)
                     saveLocalDeletedIds(mergedDeleted)
+                    applySyncedTimer(timer)
                     renderLocalData()
                     if (!silent) Toast.makeText(this, "Sync complete", Toast.LENGTH_SHORT).show()
                 } else if (!silent) {
@@ -530,25 +531,27 @@ class MainActivity : Activity() {
         bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
         ContextCompat.registerReceiver(this, timerReceiver, IntentFilter(TimerService.TIMER_BR), ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        // Setup Click Listeners
+        // Setup Click Listeners. The timer restart must happen BEFORE
+        // postSmokeEntry: the entry save kicks off the Drive sync, which
+        // snapshots the timer state and must see the fresh restart.
         btnCigarette.setOnClickListener {
-            postSmokeEntry("cigarette")
             restartTimer()
+            postSmokeEntry("cigarette")
         }
 
         btnCbd.setOnClickListener {
-            postSmokeEntry("cbd_joint")
             restartTimer()
+            postSmokeEntry("cbd_joint")
         }
 
         btnWeed.setOnClickListener {
-            postSmokeEntry("weed_joint")
             restartTimer()
+            postSmokeEntry("weed_joint")
         }
 
         btnPolen.setOnClickListener {
-            postSmokeEntry("polen_joint")
             restartTimer()
+            postSmokeEntry("polen_joint")
         }
 
         btnReset.setOnClickListener {
@@ -715,7 +718,8 @@ class MainActivity : Activity() {
             // 1. Calculate new end time
             val newEndTime = System.currentTimeMillis() + TimerService.INITIAL_TIME_MS
             endTimeMillis = newEndTime
-            saveEndTime(this, newEndTime)
+            // Stamp the restart so the merge sync propagates this timer to the phone.
+            saveEndTime(this, newEndTime, System.currentTimeMillis())
 
             // 2. Explicitly START the service so it lives in the background
             val intent = Intent(this, TimerService::class.java).apply {
@@ -772,8 +776,9 @@ class MainActivity : Activity() {
                 TimerService.INITIAL_TIME_MS = time // Update the default restart time
                 val newEndTime = System.currentTimeMillis() + time
                 endTimeMillis = newEndTime
-                saveEndTime(this, newEndTime)
+                saveEndTime(this, newEndTime, System.currentTimeMillis())
                 updateEndTimeDisplay()
+                syncWithDrive(silent = true)
             }
         }
         builder.setNegativeButton("Cancel") { dialog, _ -> dialog.cancel() }
@@ -903,14 +908,51 @@ class MainActivity : Activity() {
         return sdf.format(millis)
     }
 
-    private fun saveEndTime(context: Context, endTime: Long) {
+    private fun saveEndTime(context: Context, endTime: Long, updatedAt: Long) {
         val prefs = context.getSharedPreferences("TimerPrefs", Context.MODE_PRIVATE)
-        prefs.edit().putLong("endTime", endTime).apply()
+        prefs.edit().putLong("endTime", endTime).putLong("timerUpdatedAt", updatedAt).apply()
     }
 
     private fun loadEndTime(context: Context) {
         val prefs = context.getSharedPreferences("TimerPrefs", Context.MODE_PRIVATE)
         endTimeMillis = prefs.getLong("endTime", 0L)
+    }
+
+    private fun loadTimerUpdatedAt(): Long {
+        val prefs = getSharedPreferences("TimerPrefs", Context.MODE_PRIVATE)
+        return prefs.getLong("timerUpdatedAt", 0L)
+    }
+
+    // The shared timer state for cross-device sync: {"endsAt", "updatedAt"}
+    // in epoch millis, merged last-writer-wins by updatedAt.
+    private fun loadLocalTimer(): JSONObject? {
+        val updatedAt = loadTimerUpdatedAt()
+        if (updatedAt == 0L) return null
+        val prefs = getSharedPreferences("TimerPrefs", Context.MODE_PRIVATE)
+        return JSONObject().apply {
+            put("endsAt", prefs.getLong("endTime", 0L))
+            put("updatedAt", updatedAt)
+        }
+    }
+
+    // Applies a timer merged from Drive when it's newer than what this watch
+    // last saved: adopts the end time and retargets the running countdown.
+    private fun applySyncedTimer(timer: JSONObject?) {
+        timer ?: return
+        val updatedAt = timer.optLong("updatedAt")
+        if (updatedAt <= loadTimerUpdatedAt()) return
+
+        val endsAt = timer.optLong("endsAt")
+        endTimeMillis = endsAt
+        saveEndTime(this, endsAt, updatedAt)
+        updateEndTimeDisplay()
+        val remaining = endsAt - System.currentTimeMillis()
+        if (remaining > 0 && isBound) {
+            timerService?.setTimer(remaining)
+        }
+        // If the service isn't bound yet, onServiceConnected picks the new
+        // endTimeMillis up; if the synced timer is already expired, the local
+        // countdown is left alone.
     }
 
     // --- Local entry storage (source of truth) ---
