@@ -1010,12 +1010,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateEndTimeDisplay() {
-        if (endTimeMillis > System.currentTimeMillis()) {
-            tvEndTime.text = "Ends at ${formatTimestamp(endTimeMillis)}"
-            tvEndTime.visibility = View.VISIBLE
-        } else {
-            tvEndTime.visibility = View.GONE
-        }
+        tvEndTime.visibility = View.GONE
     }
 
     // --- HELPER and PERSISTENCE functions ---
