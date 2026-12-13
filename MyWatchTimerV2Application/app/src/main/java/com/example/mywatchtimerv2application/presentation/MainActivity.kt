@@ -828,33 +828,25 @@ class MainActivity : Activity() {
 
     private fun showEditTimerDialog() {
         val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-        builder.setTitle("Set Timer (MMSS)")
+        builder.setTitle("Set Timer (HH:MM)")
 
         val input = EditText(builder.context).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            hint = "e.g., 4500 for 45:00"
+            hint = "e.g., 01:15"
             setTextColor(ContextCompat.getColor(context, android.R.color.white))
             setHintTextColor(ContextCompat.getColor(context, android.R.color.darker_gray))
         }
         builder.setView(input)
 
         builder.setPositiveButton("Set") { _, _ ->
-            val inputText = input.text.toString()
+            val parts = input.text.toString().trim().split(":")
             var newTimeMs: Long? = null
 
-            if (inputText.isNotEmpty()) {
-                try {
-                    val minutes = if (inputText.length > 2) inputText.substring(0, inputText.length - 2).toLong() else 0
-                    val seconds = if (inputText.length >= 2) inputText.substring(inputText.length - 2).toLong() else inputText.toLong()
-
-                    if (seconds >= 60) {
-                        Toast.makeText(this, "Seconds must be less than 60.", Toast.LENGTH_SHORT).show()
-                    } else {
-                        newTimeMs = TimeUnit.MINUTES.toMillis(minutes) + TimeUnit.SECONDS.toMillis(seconds)
-                    }
-                } catch (e: Exception) {
-                    Toast.makeText(this, "Invalid time format.", Toast.LENGTH_SHORT).show()
-                }
+            val hours = parts.getOrNull(0)?.toLongOrNull()
+            val minutes = parts.getOrNull(1)?.toLongOrNull()
+            if (hours == null || minutes == null || hours < 0 || minutes !in 0..59) {
+                Toast.makeText(this, "Invalid time. Use HH:MM.", Toast.LENGTH_SHORT).show()
+            } else {
+                newTimeMs = TimeUnit.HOURS.toMillis(hours) + TimeUnit.MINUTES.toMillis(minutes)
             }
 
             newTimeMs?.let { time ->
