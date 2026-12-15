@@ -74,6 +74,11 @@ class TimerService : Service() {
     private var isRunning: Boolean = false
     private var isOvertime: Boolean = false
 
+    // Absolute wall-clock end time of the countdown. This is the same value
+    // that is synced across devices ("endsAt"), so both countdown and overtime
+    // are derived from it — keeping the watch and the phone in lockstep.
+    private var endsAtWallClock: Long = 0
+
     private val binder = LocalBinder()
     inner class LocalBinder : Binder() {
         fun getService(): TimerService = this@TimerService
@@ -107,7 +112,18 @@ class TimerService : Service() {
             mainTimer?.cancel()
             mainTimer = object : CountDownTimer(timeRemaining, 1000) {
                 override fun onTick(millisUntilFinished: Long) {
-                    timeRemaining = millisUntilFinished
+                    // Prefer the wall-clock end time so delayed/skipped ticks
+                    // can't make this display drift from the phone's.
+                    timeRemaining = if (endsAtWallClock > 0) {
+                        endsAtWallClock - System.currentTimeMillis()
+                    } else {
+                        millisUntilFinished
+                    }
+                    if (timeRemaining <= 0) {
+                        onFinish()
+                        cancel()
+                        return
+                    }
                     updateNotification(timeRemaining, "Running...")
                     sendUpdateBroadcast()
                 }
@@ -115,7 +131,11 @@ class TimerService : Service() {
                 override fun onFinish() {
                     isOvertime = true
                     timeRemaining = 0
-                    overtimeCounter = 0
+                    // Overtime starts counting from the shared end time, not
+                    // from whenever this callback happened to fire.
+                    overtimeCounter = if (endsAtWallClock > 0) {
+                        System.currentTimeMillis() - endsAtWallClock
+                    } else 0
                     startOvertimeTimer()
                 }
             }.start()
@@ -132,7 +152,14 @@ class TimerService : Service() {
         overtimeStartElapsed = SystemClock.elapsedRealtime() - overtimeCounter
         overtimeTimer = object : CountDownTimer(Long.MAX_VALUE, 1000) {
             override fun onTick(millisUntilFinished: Long) {
-                overtimeCounter = SystemClock.elapsedRealtime() - overtimeStartElapsed
+                // Derive overtime from the shared wall-clock end time so it
+                // shows the exact same "+" value as the phone app; fall back
+                // to the elapsedRealtime anchor if no end time is known.
+                overtimeCounter = if (endsAtWallClock > 0) {
+                    System.currentTimeMillis() - endsAtWallClock
+                } else {
+                    SystemClock.elapsedRealtime() - overtimeStartElapsed
+                }
                 updateNotification(overtimeCounter, "Overtime...")
                 sendUpdateBroadcast()
             }
@@ -145,7 +172,11 @@ class TimerService : Service() {
         mainTimer?.cancel()
         overtimeTimer?.cancel()
         if (isOvertime) {
-            overtimeCounter = SystemClock.elapsedRealtime() - overtimeStartElapsed
+            overtimeCounter = if (endsAtWallClock > 0) {
+                System.currentTimeMillis() - endsAtWallClock
+            } else {
+                SystemClock.elapsedRealtime() - overtimeStartElapsed
+            }
         }
         updateNotification(if (isOvertime) overtimeCounter else timeRemaining, "Paused")
         sendUpdateBroadcast()
@@ -154,6 +185,7 @@ class TimerService : Service() {
     fun restartTimer() {
         pauseTimer()
         timeRemaining = INITIAL_TIME_MS
+        endsAtWallClock = System.currentTimeMillis() + INITIAL_TIME_MS
         isOvertime = false
         overtimeCounter = 0
         startTimer()
@@ -162,11 +194,32 @@ class TimerService : Service() {
     fun setTimer(newTimeMs: Long) {
         pauseTimer()
         timeRemaining = newTimeMs
+        endsAtWallClock = System.currentTimeMillis() + newTimeMs
         isOvertime = false
         overtimeCounter = 0
         sendUpdateBroadcast()
         startTimer()
         //updateNotification(timeRemaining, "Paused")
+    }
+
+    // Adopts an absolute wall-clock end time (the synced "endsAt" value) and
+    // resumes from wherever that puts us: still counting down if it's in the
+    // future, or counting positive overtime from it if it's already passed.
+    fun setEndTime(endsAt: Long) {
+        pauseTimer()
+        endsAtWallClock = endsAt
+        val now = System.currentTimeMillis()
+        if (endsAt > now) {
+            timeRemaining = endsAt - now
+            isOvertime = false
+            overtimeCounter = 0
+        } else {
+            timeRemaining = 0
+            isOvertime = true
+            overtimeCounter = now - endsAt
+        }
+        sendUpdateBroadcast()
+        startTimer()
     }
 
     fun isTimerRunning(): Boolean = isRunning
@@ -304,12 +357,11 @@ class MainActivity : Activity() {
             timerService = binder.getService()
             isBound = true
 
-            // If the service isn't running a timer yet, but we have a saved end time in the future
-            val now = System.currentTimeMillis()
-            if (timerService?.isTimerRunning() == false && endTimeMillis > now) {
-                val remaining = endTimeMillis - now
-                timerService?.setTimer(remaining)
-                timerService?.startTimer()
+            // If the service isn't running a timer yet but we have a saved end
+            // time, resume from it — counting down if it's in the future, or
+            // counting positive overtime if it has already passed.
+            if (timerService?.isTimerRunning() == false && endTimeMillis > 0) {
+                timerService?.setEndTime(endTimeMillis)
             }
 
             updateUI() // This will update the timer display
@@ -674,6 +726,10 @@ class MainActivity : Activity() {
     private fun updateTimerDisplay(time: Long, isOvertime: Boolean) {
         val prefix = if (isOvertime) "+" else ""
         timerText.text = prefix + formatTime(time)
+        // Countdown in red, positive (overtime) time in green — matches the phone app.
+        timerText.setTextColor(
+            android.graphics.Color.parseColor(if (isOvertime) "#4CAF50" else "#EF5350")
+        )
     }
 
     private fun updateCounterUI() {
@@ -1065,13 +1121,13 @@ class MainActivity : Activity() {
         endTimeMillis = endsAt
         saveEndTime(this, endsAt, updatedAt)
         updateEndTimeDisplay()
-        val remaining = endsAt - System.currentTimeMillis()
-        if (remaining > 0 && isBound) {
-            timerService?.setTimer(remaining)
+        // Adopt the synced end time whether it's in the future (countdown) or
+        // the past (positive overtime), so both devices show the same value.
+        if (endsAt > 0 && isBound) {
+            timerService?.setEndTime(endsAt)
         }
         // If the service isn't bound yet, onServiceConnected picks the new
-        // endTimeMillis up; if the synced timer is already expired, the local
-        // countdown is left alone.
+        // endTimeMillis up.
     }
 
     // --- Local entry storage (source of truth) ---
