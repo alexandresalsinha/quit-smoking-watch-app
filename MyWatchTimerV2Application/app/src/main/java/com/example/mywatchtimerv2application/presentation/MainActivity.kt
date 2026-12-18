@@ -551,18 +551,23 @@ class MainActivity : Activity() {
     // replacement entry with a new id, which propagates like a delete + add.
     private fun editSmokeEntryTime(entryId: String, hour: Int, minute: Int) {
         val all = loadLocalEntries()
+        val wasLatestEntry = entryId == latestEntryId(all)
         val remaining = JSONArray()
         var replacement: JSONObject? = null
+        var oldEntryMillis = 0L
+        var newEntryMillis = 0L
         for (i in 0 until all.length()) {
             val entry = all.getJSONObject(i)
             if (entry.optString("id") == entryId && replacement == null) {
                 try {
                     val createdAt = OffsetDateTime.parse(entry.getString("createdAt"))
+                    val edited = createdAt.withHour(hour).withMinute(minute)
+                    oldEntryMillis = createdAt.toInstant().toEpochMilli()
+                    newEntryMillis = edited.toInstant().toEpochMilli()
                     replacement = JSONObject().apply {
                         put("id", UUID.randomUUID().toString())
                         put("type", entry.getString("type"))
-                        put("createdAt", createdAt.withHour(hour).withMinute(minute)
-                            .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
+                        put("createdAt", edited.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
                     }
                 } catch (e: Exception) {
                     remaining.put(entry) // malformed createdAt: leave untouched
@@ -575,8 +580,48 @@ class MainActivity : Activity() {
         remaining.put(replacement)
         saveLocalEntries(remaining)
         addDeletedId(entryId)
+        // Only an edit of the most recent entry moves the countdown; edits to
+        // older entries never touch the timer.
+        if (wasLatestEntry) {
+            shiftTimerWithLastEntry(oldEntryMillis, newEntryMillis)
+        }
         renderLocalData()
         syncWithDrive(silent = true)
+    }
+
+    // Id of the most recent entry in the log (null if empty).
+    private fun latestEntryId(entries: JSONArray): String? {
+        var latest = 0L
+        var latestId: String? = null
+        for (i in 0 until entries.length()) {
+            try {
+                val obj = entries.getJSONObject(i)
+                val millis = OffsetDateTime.parse(obj.getString("createdAt")).toInstant().toEpochMilli()
+                if (millis > latest) {
+                    latest = millis
+                    latestId = obj.getString("id")
+                }
+            } catch (e: Exception) {
+                // malformed entry: ignore
+            }
+        }
+        return latestId
+    }
+
+    // Shifts the timer end by the change in the last entry's time, retargets
+    // the running countdown/overtime, and stamps the edit so the merge sync
+    // propagates the shifted timer to the phone.
+    private fun shiftTimerWithLastEntry(oldEntryMillis: Long, newEntryMillis: Long) {
+        if (oldEntryMillis <= 0L || newEntryMillis <= 0L) return
+        val delta = newEntryMillis - oldEntryMillis
+        if (delta == 0L || endTimeMillis <= 0L) return
+        val newEndTime = endTimeMillis + delta
+        endTimeMillis = newEndTime
+        saveEndTime(this, newEndTime, System.currentTimeMillis())
+        updateEndTimeDisplay()
+        if (isBound) {
+            timerService?.setEndTime(newEndTime)
+        }
     }
 
     // --- Google Drive sync ---
