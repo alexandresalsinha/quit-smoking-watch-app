@@ -62,8 +62,6 @@ class TimerService : Service() {
         const val IS_OVERTIME_KEY = "is_overtime"
 
         var INITIAL_TIME_MS = TimeUnit.HOURS.toMillis(1) + TimeUnit.MINUTES.toMillis(15)
-        private const val NOTIFICATION_ID = 101
-        private const val CHANNEL_ID = "TimerChannel"
     }
 
     private var mainTimer: CountDownTimer? = null
@@ -86,11 +84,6 @@ class TimerService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = binder
 
-    override fun onCreate() {
-        super.onCreate()
-        createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification(timeRemaining, "Paused"))
-    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -124,7 +117,6 @@ class TimerService : Service() {
                         cancel()
                         return
                     }
-                    updateNotification(timeRemaining, "Running...")
                     sendUpdateBroadcast()
                 }
 
@@ -140,7 +132,6 @@ class TimerService : Service() {
                 }
             }.start()
         }
-        updateNotification(if (isOvertime) overtimeCounter else timeRemaining, "Running...")
         sendUpdateBroadcast()
     }
 
@@ -160,7 +151,6 @@ class TimerService : Service() {
                 } else {
                     SystemClock.elapsedRealtime() - overtimeStartElapsed
                 }
-                updateNotification(overtimeCounter, "Overtime...")
                 sendUpdateBroadcast()
             }
             override fun onFinish() { /* Unreachable */ }
@@ -178,7 +168,6 @@ class TimerService : Service() {
                 SystemClock.elapsedRealtime() - overtimeStartElapsed
             }
         }
-        updateNotification(if (isOvertime) overtimeCounter else timeRemaining, "Paused")
         sendUpdateBroadcast()
     }
 
@@ -233,56 +222,6 @@ class TimerService : Service() {
             putExtra(IS_OVERTIME_KEY, isOvertime)
         }
         sendBroadcast(intent)
-    }
-
-    private fun formatTime(timeMs: Long, isNegative: Boolean): String {
-        val totalSeconds = timeMs / 1000
-        val hours = totalSeconds / 3600
-        val minutes = (totalSeconds % 3600) / 60
-        val seconds = totalSeconds % 60
-        val prefix = if (isNegative) "-" else ""
-        return String.format("%s%02d:%02d:%02d", prefix, hours, minutes, seconds)
-    }
-
-    private fun updateNotification(time: Long, status: String) {
-        val notification = buildNotification(time, status)
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, notification)
-    }
-
-    private fun buildNotification(time: Long, status: String): Notification {
-        val timeStr = formatTime(time, isOvertime)
-        val notificationIntent = Intent(this, MainActivity::class.java)
-        val pendingIntent = PendingIntent.getActivity(this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE)
-
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Timer")
-            .setContentText("$timeStr | $status")
-            .setSmallIcon(R.drawable.cigarette_icon)
-            .setOngoing(true)
-            .setContentIntent(pendingIntent)
-
-        if (isRunning) {
-            builder.addAction(0, "Pause", getPendingIntent(ACTION_STOP))
-        } else {
-            builder.addAction(0, "Resume", getPendingIntent(ACTION_START))
-        }
-        builder.addAction(0, "Restart", getPendingIntent(ACTION_RESTART))
-
-        return builder.build()
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val serviceChannel = NotificationChannel(CHANNEL_ID, "Timer Service Channel", NotificationManager.IMPORTANCE_LOW)
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(serviceChannel)
-        }
-    }
-
-    private fun getPendingIntent(action: String): PendingIntent {
-        val intent = Intent(this, TimerService::class.java).apply { this.action = action }
-        return PendingIntent.getService(this, action.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     override fun onDestroy() {
@@ -758,6 +697,16 @@ class MainActivity : Activity() {
             syncWithDrive(silent = false)
             true
         }
+
+        // Hourly "log your smoking" reminder. Notifications need a runtime
+        // permission from API 33 (Wear OS 4) onwards.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        ReminderReceiver.schedule(this)
     }
 
     private fun updateUI() {
