@@ -1,6 +1,7 @@
 package com.example.mywatchtimerv2application.presentation
 
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -18,7 +19,7 @@ class ReminderReceiver : BroadcastReceiver() {
     companion object {
         // Channel settings (vibration pattern etc.) are frozen at creation,
         // so the id must be bumped whenever they change.
-        private const val CHANNEL_ID = "SmokingReminderChannelV2"
+        private const val CHANNEL_ID = "SmokingReminderChannelV4"
         private const val NOTIFICATION_ID = 202
         private const val REQUEST_CODE = 2020
 
@@ -67,6 +68,8 @@ class ReminderReceiver : BroadcastReceiver() {
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = "Reminder to add your smokings"
+            // Silent alarm: vibration only, no sound.
+            setSound(null, null)
             enableVibration(true)
             vibrationPattern = VIBRATION_PATTERN
         }
@@ -86,8 +89,13 @@ class ReminderReceiver : BroadcastReceiver() {
             .setContentIntent(openAppIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVibrate(VIBRATION_PATTERN)
             .build()
+
+        // Silent-alarm behavior: keep repeating the vibration pattern until
+        // the notification is tapped or swiped away.
+        notification.flags = notification.flags or Notification.FLAG_INSISTENT
 
         manager.notify(NOTIFICATION_ID, notification)
     }
