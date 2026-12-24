@@ -26,7 +26,7 @@ class ReminderReceiver : BroadcastReceiver() {
         // Long, intense buzz: three strong 800ms pulses with short gaps.
         private val VIBRATION_PATTERN = longArrayOf(0, 800, 250, 800, 250, 800)
 
-        // Schedules (or re-schedules) the reminder every 15 minutes. Inexact
+        // Schedules (or re-schedules) the reminder every hour. Inexact
         // repeating alarms are battery-friendly and need no special alarm
         // permission; FLAG_UPDATE_CURRENT makes this idempotent across app
         // launches.
@@ -34,8 +34,8 @@ class ReminderReceiver : BroadcastReceiver() {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             alarmManager.setInexactRepeating(
                 AlarmManager.RTC_WAKEUP,
-                System.currentTimeMillis() + AlarmManager.INTERVAL_FIFTEEN_MINUTES,
-                AlarmManager.INTERVAL_FIFTEEN_MINUTES,
+                System.currentTimeMillis() + AlarmManager.INTERVAL_HOUR,
+                AlarmManager.INTERVAL_HOUR,
                 reminderPendingIntent(context)
             )
         }
