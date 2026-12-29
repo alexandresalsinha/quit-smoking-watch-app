@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -16,9 +17,8 @@ import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import com.example.mywatchtimerv2application.R
 
-// Posts the recurring "add your smokings" reminder, and reschedules the
-// repeating alarm after a reboot (repeating alarms don't survive restarts
-// on their own).
+// Posts the recurring "add your smokings" reminder, and reschedules it after
+// a reboot or exact-alarm permission change.
 class ReminderReceiver : BroadcastReceiver() {
 
     companion object {
@@ -27,23 +27,77 @@ class ReminderReceiver : BroadcastReceiver() {
         private const val CHANNEL_ID = "SmokingReminderChannelV5"
         private const val NOTIFICATION_ID = 202
         private const val REQUEST_CODE = 2020
+        private const val PREFS_NAME = "reminder_prefs"
+        private const val KEY_NEXT_TRIGGER_ELAPSED = "next_trigger_elapsed"
+        private const val REMINDER_INTERVAL_MS = AlarmManager.INTERVAL_HOUR
 
         // Long, intense buzz: three strong 800ms pulses with short gaps.
         private val VIBRATION_PATTERN = longArrayOf(0, 800, 250, 800, 250, 800)
         private val VIBRATION_AMPLITUDES = intArrayOf(0, 255, 0, 255, 0, 255)
 
-        // Schedules (or re-schedules) the reminder every hour. Inexact
-        // repeating alarms are battery-friendly and need no special alarm
-        // permission; FLAG_UPDATE_CURRENT makes this idempotent across app
-        // launches.
+        // Ensures an hourly reminder is queued without pushing back an already
+        // scheduled one whenever MainActivity is recreated.
         fun schedule(context: Context) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedTrigger = prefs.getLong(KEY_NEXT_TRIGGER_ELAPSED, 0L)
+            val now = SystemClock.elapsedRealtime()
+            val hasPending = PendingIntent.getBroadcast(
+                context,
+                REQUEST_CODE,
+                Intent(context, ReminderReceiver::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE
+            ) != null
+
+            if (hasPending && savedTrigger > now && savedTrigger <= now + REMINDER_INTERVAL_MS) {
+                return
+            }
+            scheduleNext(context)
+        }
+
+        // Schedules the next reminder one hour from now using an alarm API that
+        // still fires during Doze (unlike setInexactRepeating, which Wear OS
+        // defers into rare maintenance windows).
+        fun scheduleNext(context: Context) {
+            scheduleAt(context, SystemClock.elapsedRealtime() + REMINDER_INTERVAL_MS)
+        }
+
+        private fun rescheduleWithCurrentTrigger(context: Context) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedTrigger = prefs.getLong(KEY_NEXT_TRIGGER_ELAPSED, 0L)
+            val now = SystemClock.elapsedRealtime()
+            val triggerAt = if (savedTrigger > now && savedTrigger <= now + REMINDER_INTERVAL_MS) {
+                savedTrigger
+            } else {
+                now + REMINDER_INTERVAL_MS
+            }
+            scheduleAt(context, triggerAt)
+        }
+
+        private fun scheduleAt(context: Context, triggerAtElapsed: Long) {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            alarmManager.setInexactRepeating(
-                AlarmManager.RTC_WAKEUP,
-                System.currentTimeMillis() + AlarmManager.INTERVAL_HOUR,
-                AlarmManager.INTERVAL_HOUR,
-                reminderPendingIntent(context)
-            )
+            val pendingIntent = reminderPendingIntent(context)
+            val canScheduleExact =
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+
+            if (canScheduleExact) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtElapsed,
+                    pendingIntent
+                )
+            } else {
+                // Still wakes during Doze without requiring special permission.
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtElapsed,
+                    pendingIntent
+                )
+            }
+
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_NEXT_TRIGGER_ELAPSED, triggerAtElapsed)
+                .apply()
         }
 
         private fun reminderPendingIntent(context: Context): PendingIntent {
@@ -59,9 +113,16 @@ class ReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            schedule(context)
+            scheduleNext(context)
             return
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            intent.action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
+        ) {
+            rescheduleWithCurrentTrigger(context)
+            return
+        }
+        scheduleNext(context)
         showReminder(context)
     }
 
